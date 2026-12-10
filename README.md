@@ -125,8 +125,24 @@ python3 madutils.py
 
 ### Arch Linux x64
 
-1. Extraia `dist/MadUtils-2.0-archlinux-x64.tar.gz` ou use a pasta `dist/MadUtils-2.0-archlinux-x64`.
-2. Dentro dela, execute `./MadUtils`.
+1. Na pasta do código, entre no aplicativo que acabou de ser gerado:
+
+```bash
+cd dist/MadUtils-2.0-archlinux-x64
+```
+
+Se o que você tem é só o arquivo compactado, extraia e entre na pasta criada:
+
+```bash
+tar -xzf MadUtils-2.0-archlinux-x64.tar.gz
+cd MadUtils-2.0-archlinux-x64
+```
+
+2. Execute o programa:
+
+```bash
+./MadUtils
+```
 
 Esse aplicativo é para Arch Linux x64. Os comandos `ping` e `ip` continuam sendo os do sistema.
 
