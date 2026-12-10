@@ -1,14 +1,10 @@
 # MadUtils 2.0
 
-Utilitário de mesa, em português, para olhar a rede em que o computador está. Ele mostra quem responde, quais portas comuns estão abertas e se um endereço responde ao ping.
+Utilitário de mesa, em português, para quem cuida de uma rede pequena e quer ver o estado dela numa janela. Ele mostra quem responde, quais portas comuns estão abertas e se um endereço responde ao ping.
 
 A janela é um painel escuro. O título é MadUtils 2.0. No topo, fichas descrevem esta máquina. As abas são Ativos, Portas e Ping.
 
-Este repositório é o registro público do desenvolvimento. O programa observa a rede local. Ele não entra em serviço, não testa senha e não corrige o que encontra.
-
-## Para quem é
-
-Para quem cuida de uma rede pequena e quer ver o estado dela numa janela, sem montar um comando a cada consulta.
+O programa observa. Não entra em serviço, não testa senha e não corrige o que encontra. Este repositório guarda o que ele faz hoje.
 
 ## A máquina
 
@@ -27,7 +23,7 @@ O texto completo dessas fichas também fica na dica do cabeçalho.
 
 ## Ativos
 
-O botão **Varrer a rede** percorre a sub-rede e mostra o andamento, como "42 de 254". Em seguida resolve os nomes DNS de quem respondeu.
+O botão **Varrer a rede** percorre a sub-rede e mostra o andamento, como "42 de 254". Em seguida resolve os nomes DNS de quem respondeu. O nome DNS é uma consulta reversa e não prova a identidade do aparelho.
 
 A varredura aceita no máximo 1024 endereços. Uma rede maior é recusada antes de qualquer ping. O endereço de rede e o de broadcast não entram na lista.
 
@@ -48,19 +44,15 @@ O rótulo é um nome dado por quem usa o programa. Tem até 40 letras, números,
 
 Um duplo clique copia o endereço para Portas e para Ping. Se houver rótulo, ele aparece ao lado desses campos.
 
-**Copiar leitura** leva para a área de transferência a frase de resumo e a tabela, separada por tabulações. Antes de uma varredura concluída, o botão avisa que não há leitura e não altera a área de transferência. Durante a cópia o botão mostra "Copiada" por um instante.
+**Copiar leitura** leva para a área de transferência a frase de resumo e a tabela, separada por tabulações. Antes de uma varredura concluída, o botão avisa que não há leitura e não altera a área de transferência. Durante a cópia o botão mostra "Copiada" por um instante. Em Portas o botão faz o mesmo e inclui a linha de uma porta fechada examinada sozinha.
 
 ## Portas
 
-**Examinar portas** testa uma lista fixa de portas TCP. O campo Porta é ignorado nesse exame. Com o endereço em branco, o teste usa os endereços da última varredura que não estão ausentes. Com um endereço escrito, testa só esse endereço, e ele precisa estar na sub-rede atual.
+**Examinar portas** testa a lista fixa abaixo, por conexão TCP, e ignora o campo Porta. Com o endereço em branco, o teste usa os endereços da última varredura que não estão ausentes. Com um endereço escrito, testa só esse endereço, desde que ele esteja na sub-rede atual. A lista só mostra portas que responderam.
 
-A lista comum só mostra portas que responderam. Cada linha traz Endereço, Porta, Estado, Serviço, Exposição e Nota. Aberta aparece em verde. A exposição usa o catálogo abaixo: Alto, Médio ou Baixo. Uma porta aberta que não está no catálogo entra como "Não identificado", exposição Média, com a nota de que o serviço não foi identificado.
+**Examinar porta** testa só o número escrito, de 1 a 65535, nos mesmos endereços. A linha entra na tabela mesmo quando a porta está fechada: a exposição fica "—" e a nota diz "Sem resposta."
 
-**Examinar porta** testa só o número escrito, de 1 a 65535, nos mesmos endereços. A linha entra na tabela mesmo quando a porta está fechada. Fechada aparece em vermelho, a exposição fica "—" e a nota diz "Sem resposta."
-
-O programa só tenta conectar. Não envia comando ao serviço e não sai da sub-rede atual.
-
-**Copiar leitura** funciona como em Ativos e inclui a linha de uma porta fechada examinada sozinha.
+Cada linha traz Endereço, Porta, Estado, Serviço, Exposição e Nota. Aberta aparece em verde e Fechada em vermelho. A exposição é Alta, Média ou Baixa. Uma porta aberta fora do catálogo entra como "Não identificado", exposição Média. A nota descreve a exposição. O programa não envia comando ao serviço.
 
 | Porta | Serviço | Exposição |
 | --- | --- | --- |
@@ -88,8 +80,6 @@ O programa só tenta conectar. Não envia comando ao serviço e não sai da sub-
 | 11434 | Ollama | Médio |
 | 27017 | MongoDB | Alto |
 
-A nota de cada porta descreve a exposição. Não é um relatório de invasão.
-
 ## Ping
 
 **Medir** envia quatro pacotes para um endereço IPv4, IPv6 ou um nome, dentro ou fora da rede. Os quatro resultados permanecem na tela. A última linha, "Leitura:", diz quantos voltaram, a perda e o tempo mínimo, médio e máximo. Se o nome não resolver, fica a mensagem do ping, sem essa linha. **Repetir** mede de novo o que está no campo. Os dois botões ficam desligados enquanto a medição corre.
@@ -105,31 +95,45 @@ Dois arquivos, na pasta de configuração do usuário que abriu o programa:
 
 Eles não entram neste repositório. Outro usuário, com a própria cópia do programa, grava os arquivos na própria pasta e não vê os desta conta.
 
-## O que ele não faz
+## Instalação
 
-O MadUtils não explora serviço, não testa senha e não altera o que encontra. Ativos e Portas recusam endereço fora da sub-rede IPv4 atual. O nome DNS é uma consulta reversa: ele aparece na tabela, mas não prova a identidade do aparelho.
-
-## Como executar o código
-
-No Arch Linux são necessários Python 3, GTK 3, PyGObject e os comandos `ping` e `ip`.
+Os aplicativos prontos ficam em `dist/` e o cache da montagem em `.pack-cache/`. Os dois ficam de fora do Git: o pacote compactado do Arch ultrapassa o tamanho de arquivo aceito pelo GitHub. Para gerá-los, na pasta do código:
 
 ```bash
+python3 empacotar.py
+```
+
+A montagem baixa o ambiente do Windows e pode levar alguns minutos. Ela produz `dist/MadUtils-2.0-archlinux-x64.tar.gz` e `dist/MadUtils-2.0-windows-x64.zip`.
+
+### Linux, a partir do código
+
+1. Instale Python 3, GTK 3, PyGObject e os comandos `ping` e `ip`. No Arch Linux:
+
+```bash
+sudo pacman -S python gtk3 python-gobject iputils iproute2
+```
+
+No Debian e no Ubuntu os pacotes correspondentes são `python3`, `python3-gi`, `gir1.2-gtk-3.0`, `iputils-ping` e `iproute2`. No Fedora: `python3`, `python3-gobject`, `gtk3`, `iputils` e `iproute`.
+
+2. Obtenha esta pasta e abra o programa:
+
+```bash
+git clone https://github.com/madmaxpc/MadUtils.git
+cd MadUtils
 python3 madutils.py
 ```
 
-## Os dois aplicativos
+### Arch Linux x64
 
-`python3 empacotar.py`, a partir desta pasta, gera a versão 2.0 para Arch Linux x64 e para Windows x64. A montagem baixa o ambiente de execução do Windows e pode levar alguns minutos. O resultado fica em `dist/` e o cache em `.pack-cache/`. Os dois ficam de fora do Git: o pacote compactado do Arch ultrapassa o tamanho de arquivo aceito pelo GitHub.
+1. Extraia `dist/MadUtils-2.0-archlinux-x64.tar.gz` ou use a pasta `dist/MadUtils-2.0-archlinux-x64`.
+2. Dentro dela, execute `./MadUtils`.
 
-| Aplicativo | Pasta | Como abre |
-| --- | --- | --- |
-| Arch Linux x64 | `dist/MadUtils-2.0-archlinux-x64/` | `./MadUtils` |
-| Windows x64 | `dist/MadUtils-2.0-windows-x64/` | `MadUtils.exe` |
+Esse aplicativo é para Arch Linux x64. Os comandos `ping` e `ip` continuam sendo os do sistema.
 
-Há também `dist/MadUtils-2.0-archlinux-x64.tar.gz` e `dist/MadUtils-2.0-windows-x64.zip`.
+### Windows x64
 
-No Windows o zip já traz Python e GTK. Extraia e abra `MadUtils.exe`. O ping usa o comando do próprio Windows. Se a janela não abrir, o motivo fica em `madutils.log`, na mesma pasta do executável.
+1. Copie `dist/MadUtils-2.0-windows-x64.zip` para o computador Windows.
+2. Clique com o botão direito no zip e escolha extrair tudo.
+3. Abra a pasta `MadUtils-2.0-windows-x64` e, nela, `MadUtils.exe`.
 
-## Direção
-
-O MadUtils continua como um programa de mesa: ver a rede local, entender o que está exposto e testar se um endereço responde. Cada mudança entra neste repositório, para o histórico do programa ficar visível.
+Não há um instalador separado. O Python e o GTK já vêm nessa pasta. O ping usa o comando do próprio Windows. Se a janela não abrir, o motivo fica em `madutils.log`, na mesma pasta do executável.
