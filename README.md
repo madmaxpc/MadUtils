@@ -125,9 +125,17 @@ python3 madutils.py
 
 ### Arch Linux x64
 
-1. Na pasta do código, entre no aplicativo que acabou de ser gerado:
+1. Baixe o código em https://github.com/madmaxpc/MadUtils e entre na pasta criada:
 
 ```bash
+git clone https://github.com/madmaxpc/MadUtils.git
+cd MadUtils
+```
+
+2. Na pasta do código, gere o aplicativo e entre nele:
+
+```bash
+python3 empacotar.py
 cd dist/MadUtils-2.0-archlinux-x64
 ```
 
@@ -138,7 +146,7 @@ tar -xzf MadUtils-2.0-archlinux-x64.tar.gz
 cd MadUtils-2.0-archlinux-x64
 ```
 
-2. Execute o programa:
+3. Execute o programa:
 
 ```bash
 ./MadUtils
