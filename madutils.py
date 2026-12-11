@@ -6,9 +6,12 @@ import json
 import os
 import re
 import socket
+import struct
 import subprocess
 import sys
 import threading
+import time
+from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -566,48 +569,147 @@ def load_previous_scan(path=None):
             value = {}
         hosts[address] = {
             "nome": str(value.get("nome", "")),
+            "anuncio": clean_announced(value.get("anuncio", "")),
             "mac": str(value.get("mac", "")),
+            "visto": clean_seen(value.get("visto", "")),
         }
     return hosts
+
+
+def seen_now():
+    return datetime.now().astimezone().replace(microsecond=0).isoformat(timespec="seconds")
+
+
+def clean_seen(value):
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        return ""
+    return text
+
+
+def format_seen(stamp):
+    text = clean_seen(stamp)
+    if not text:
+        return "—"
+    return datetime.fromisoformat(text).strftime("%d/%m/%Y %H:%M")
 
 
 def save_previous_scan(rows, path=None):
     path = scan_history_path() if path is None else Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     ordered = {}
-    for host, name, mac in sorted(rows, key=lambda item: ipaddress.ip_address(item[0])):
-        ordered[host] = {"nome": name, "mac": mac}
+    for host, name, announced, mac, seen, _delay in sorted(rows, key=lambda item: ipaddress.ip_address(item[0])):
+        ordered[host] = {
+            "nome": name,
+            "anuncio": clean_announced(announced),
+            "mac": mac,
+            "visto": clean_seen(seen),
+        }
     path.write_text(json.dumps(ordered, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 def compare_scans(rows, previous):
-    current = {host: (name, mac) for host, name, mac in rows}
+    current = {
+        host: (name, announced, mac, seen, delay)
+        for host, name, announced, mac, seen, delay in rows
+    }
     if previous is None:
         return [
-            (host, "—", name, mac, "#5C6570")
-            for host, name, mac in sorted(rows, key=lambda item: ipaddress.ip_address(item[0]))
+            (host, "—", name, announced, mac, format_seen(seen), format_delay(delay), "#5C6570")
+            for host, name, announced, mac, seen, delay in sorted(rows, key=lambda item: ipaddress.ip_address(item[0]))
         ]
     compared = []
     for host in sorted(set(current) | set(previous), key=ipaddress.ip_address):
         if host in current and host in previous:
-            name, mac = current[host]
-            compared.append((host, "Presente", name, mac, "#1A56A8"))
+            name, announced, mac, seen, delay = current[host]
+            shown = format_delay(delay)
+            if mac_changed(previous[host].get("mac", ""), mac):
+                compared.append((host, "MAC trocado", name, announced, mac, format_seen(seen), shown, "#e2b15a"))
+            else:
+                compared.append((host, "Presente", name, announced, mac, format_seen(seen), shown, "#1A56A8"))
         elif host in current:
-            name, mac = current[host]
-            compared.append((host, "Novo", name, mac, "#1B7F4E"))
+            name, announced, mac, seen, delay = current[host]
+            compared.append((host, "Novo", name, announced, mac, format_seen(seen), format_delay(delay), "#1B7F4E"))
         else:
             remembered = previous[host]
-            compared.append((host, "Ausente", remembered["nome"], remembered["mac"], "#C0392B"))
+            compared.append(
+                (
+                    host,
+                    "Ausente",
+                    remembered["nome"],
+                    remembered.get("anuncio", ""),
+                    remembered["mac"],
+                    format_seen(remembered.get("visto", "")),
+                    "—",
+                    "#C0392B",
+                )
+            )
     return compared
+
+
+def mac_key(value):
+    return "".join(character for character in str(value or "").lower() if character in "0123456789abcdef")
+
+
+def mac_changed(before, after):
+    old = mac_key(before)
+    new = mac_key(after)
+    return bool(old and new and old != new)
 
 
 def situation_markup(label, color):
     return f'<span foreground="{color}" weight="bold">{GLib.markup_escape_text(label)}</span>'
 
 
-ASSET_COLUMNS = ("Endereço IP", "Estado", "Rótulo", "Nome DNS", "MAC")
-PORT_COLUMNS = ("Endereço", "Porta", "Estado", "Serviço", "Exposição", "Nota")
+def same_address(left, right):
+    if left is None or right is None or left == "" or right == "":
+        return False
+    try:
+        return ipaddress.ip_address(str(left)) == ipaddress.ip_address(str(right))
+    except ValueError:
+        return False
+
+
+def own_address_markup(address, own):
+    shown = GLib.markup_escape_text(str(address))
+    if not same_address(address, own):
+        return shown
+    return f'{shown} <span foreground="#e2b15a" weight="bold">esta máquina</span>'
+
+
+ASSET_COLUMNS = (
+    "Endereço IP",
+    "Estado",
+    "Visto em",
+    "Tempo",
+    "Rótulo",
+    "Nome DNS",
+    "Nome anunciado",
+    "MAC",
+)
+ASSET_FILTERS = (
+    ("todos", "Todos"),
+    ("novos", "Novos"),
+    ("ausentes", "Ausentes"),
+    ("rotulo", "Com rótulo"),
+)
+
+
+def asset_visible(situation, nickname, mode):
+    if mode == "novos":
+        return situation == "Novo"
+    if mode == "ausentes":
+        return situation == "Ausente"
+    if mode == "rotulo":
+        return bool(str(nickname or "").strip())
+    return True
+PORT_COLUMNS = ("Endereço", "Porta", "Estado", "Mudança", "Serviço", "Exposição", "Nota")
 PORT_STATE_COLOR = {"Aberta": "#1B7F4E", "Fechada": "#C0392B"}
+PORT_CHANGE_COLOR = {"Abriu": "#1B7F4E", "Fechou": "#C0392B", "—": "#5C6570"}
 
 
 def clean_cell(value):
@@ -633,16 +735,50 @@ def result_text(summary, headers, rows):
     return ""
 
 
+def reading_filename(kind, moment=None):
+    if kind not in ("ativos", "portas"):
+        raise ValueError(kind)
+    moment = datetime.now().astimezone() if moment is None else moment
+    return f"madutils-{kind}-{moment.strftime('%Y%m%d-%H%M')}.txt"
+
+
+def nicknames_filename(moment=None):
+    moment = datetime.now().astimezone() if moment is None else moment
+    return f"madutils-rotulos-{moment.strftime('%Y%m%d-%H%M')}.json"
+
+
+def merge_nicknames(current, incoming):
+    merged = dict(current)
+    merged.update(incoming)
+    return merged
+
+
+def nickname_import_message(count):
+    if count == 1:
+        return "1 rótulo importado."
+    return f"{count} rótulos importados."
+
+
+def write_reading(path, text):
+    Path(path).write_text(text, encoding="utf-8")
+
+
+def paint_address(_column, cell, model, iterator, window):
+    own = getattr(window, "address", None)
+    cell.set_property("markup", own_address_markup(model.get_value(iterator, 0), own))
+
+
 def paint_situation(_column, cell, model, iterator, _data):
-    cell.set_property("markup", situation_markup(model.get_value(iterator, 1), model.get_value(iterator, 5)))
+    cell.set_property("markup", situation_markup(model.get_value(iterator, 1), model.get_value(iterator, 8)))
 
 
 def _state_counts(compared):
     alive = sum(1 for _host, situation, *_rest in compared if situation != "Ausente")
     news = sum(1 for _host, situation, *_rest in compared if situation == "Novo")
     stayed = sum(1 for _host, situation, *_rest in compared if situation == "Presente")
+    changed = sum(1 for _host, situation, *_rest in compared if situation == "MAC trocado")
     gone = sum(1 for _host, situation, *_rest in compared if situation == "Ausente")
-    return alive, news, stayed, gone
+    return alive, news, stayed, changed, gone
 
 
 def _count_label(count, one, many):
@@ -657,29 +793,95 @@ def _answered_label(alive):
     return f"{alive} endereços responderam"
 
 
+def _summary_parts(compared):
+    _alive, news, stayed, changed, gone = _state_counts(compared)
+    parts = [
+        (_count_label(news, "novo", "novos"), "#1B7F4E"),
+        (_count_label(stayed, "presente", "presentes"), "#1A56A8"),
+    ]
+    if changed:
+        label = _count_label(changed, "com MAC trocado", "com MAC trocado")
+        parts.append((label, "#e2b15a"))
+    parts.append((_count_label(gone, "ausente", "ausentes"), "#C0392B"))
+    return parts
+
+
 def scan_summary(compared, first_scan):
-    alive, news, stayed, gone = _state_counts(compared)
+    alive, _news, _stayed, _changed, _gone = _state_counts(compared)
     if first_scan:
         return f"{_answered_label(alive)}. Primeira leitura registrada."
-    return (
-        f"{_answered_label(alive)}: "
-        f"{_count_label(news, 'novo', 'novos')}, "
-        f"{_count_label(stayed, 'presente', 'presentes')}, "
-        f"{_count_label(gone, 'ausente', 'ausentes')}."
-    )
+    listed = ", ".join(text for text, _color in _summary_parts(compared))
+    return f"{_answered_label(alive)}: {listed}."
 
 
 def scan_summary_markup(compared, first_scan):
     if first_scan:
         return GLib.markup_escape_text(scan_summary(compared, True))
-    alive, news, stayed, gone = _state_counts(compared)
-    parts = (
-        (_count_label(news, "novo", "novos"), "#1B7F4E"),
-        (_count_label(stayed, "presente", "presentes"), "#1A56A8"),
-        (_count_label(gone, "ausente", "ausentes"), "#C0392B"),
-    )
-    colored = ", ".join(situation_markup(text, color) for text, color in parts)
+    alive, _news, _stayed, _changed, _gone = _state_counts(compared)
+    colored = ", ".join(situation_markup(text, color) for text, color in _summary_parts(compared))
     return f"{GLib.markup_escape_text(_answered_label(alive))}: {colored}."
+
+
+def _change_names(compared, situation, nicknames):
+    names = []
+    for host, state, *_rest in compared:
+        if state != situation:
+            continue
+        alias = nicknames.get(host, "")
+        names.append(f"{alias} ({host})" if alias else host)
+    return names
+
+
+def _name_list(names, limit=8):
+    shown = ", ".join(names[:limit])
+    extra = len(names) - limit
+    if extra > 0:
+        return f"{shown} e mais {extra}"
+    return shown
+
+
+def _mac_phrases(compared, previous, nicknames):
+    phrases = []
+    remembered = previous or {}
+    for host, state, _name, _announced, mac, *_rest in compared:
+        if state != "MAC trocado":
+            continue
+        alias = nicknames.get(host, "")
+        who = f"{alias} ({host})" if alias else host
+        before = str(remembered.get(host, {}).get("mac", ""))
+        if before:
+            phrases.append(f"{who}, {before} para {mac}")
+        else:
+            phrases.append(who)
+    return phrases
+
+
+def change_notice(compared, nicknames, previous=None):
+    parts = []
+    news = _change_names(compared, "Novo", nicknames)
+    gone = _change_names(compared, "Ausente", nicknames)
+    changed = _mac_phrases(compared, previous, nicknames)
+    if news:
+        parts.append(f"Novo: {_name_list(news)}.")
+    if gone:
+        parts.append(f"Ausente: {_name_list(gone)}.")
+    if changed:
+        parts.append(f"MAC trocado: {_name_list(changed)}.")
+    return " ".join(parts)
+
+
+def change_notice_markup(compared, nicknames, previous=None):
+    parts = []
+    news = _change_names(compared, "Novo", nicknames)
+    gone = _change_names(compared, "Ausente", nicknames)
+    changed = _mac_phrases(compared, previous, nicknames)
+    if news:
+        parts.append(situation_markup(f"Novo: {_name_list(news)}.", "#1B7F4E"))
+    if gone:
+        parts.append(situation_markup(f"Ausente: {_name_list(gone)}.", "#C0392B"))
+    if changed:
+        parts.append(situation_markup(f"MAC trocado: {_name_list(changed)}.", "#e2b15a"))
+    return " ".join(parts)
 
 
 def save_nicknames(names, path=None):
@@ -692,13 +894,29 @@ def save_nicknames(names, path=None):
     path.write_text(json.dumps(ordered, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def ping_delay(report):
+    times = [_ping_number(match.group("ms")) for match in _PING_TIME.finditer(report or "")]
+    return times[0] if times else None
+
+
+def format_delay(value):
+    if value is None:
+        return "—"
+    return f"{_ping_ms(value)} ms"
+
+
 def ping_once(address):
+    """Resposta de um pacote: se respondeu e o tempo em milissegundos."""
     completed = _run(
         ping_command(1, 1, address),
         text=True,
         capture_output=True,
     )
-    return completed.returncode == 0
+    text = f"{completed.stdout or ''}\n{completed.stderr or ''}"
+    delay = ping_delay(text)
+    if delay is not None:
+        return True, delay
+    return completed.returncode == 0, None
 
 
 def lookup_name(address):
@@ -709,6 +927,154 @@ def lookup_name(address):
     if name == str(address):
         return ""
     return name
+
+
+def clean_announced(value):
+    text = " ".join(str(value or "").split())
+    if text.endswith("."):
+        text = text[:-1]
+    if not text or len(text) > 80:
+        return ""
+    if any(ord(character) < 32 for character in text):
+        return ""
+    lowered = text.lower()
+    if lowered.endswith(".in-addr.arpa") or lowered.endswith(".ip6.arpa"):
+        return ""
+    try:
+        if str(ipaddress.ip_address(text)) == text:
+            return ""
+    except ValueError:
+        pass
+    return text
+
+
+def _encode_dns_name(name):
+    parts = []
+    for label in name.rstrip(".").split("."):
+        raw = label.encode("idna")
+        if not raw or len(raw) > 63:
+            return b""
+        parts.append(bytes([len(raw)]) + raw)
+    return b"".join(parts) + b"\x00"
+
+
+def _read_dns_name(packet, offset, hops=0):
+    labels = []
+    seen = set()
+    cursor = offset
+    jumped = False
+    end = offset
+    while hops < 16:
+        if cursor >= len(packet):
+            return "", offset
+        length = packet[cursor]
+        if length == 0:
+            if not jumped:
+                end = cursor + 1
+            return ".".join(labels), end
+        if length & 0xC0 == 0xC0:
+            if cursor + 1 >= len(packet):
+                return "", offset
+            pointer = ((length & 0x3F) << 8) | packet[cursor + 1]
+            if pointer in seen or pointer >= len(packet):
+                return "", offset
+            seen.add(pointer)
+            if not jumped:
+                end = cursor + 2
+            cursor = pointer
+            jumped = True
+            hops += 1
+            continue
+        cursor += 1
+        if cursor + length > len(packet):
+            return "", offset
+        try:
+            labels.append(packet[cursor:cursor + length].decode("idna"))
+        except UnicodeError:
+            return "", offset
+        cursor += length
+        hops += 1
+    return "", offset
+
+
+def _ptr_from_mdns(packet, query_id):
+    if len(packet) < 12:
+        return ""
+    tid, flags, questions, answers, _ns, _ar = struct.unpack(">HHHHHH", packet[:12])
+    if tid != query_id or not flags & 0x8000:
+        return ""
+    offset = 12
+    for _question in range(questions):
+        _name, offset = _read_dns_name(packet, offset)
+        offset += 4
+        if offset > len(packet):
+            return ""
+    found = []
+    for _answer in range(answers):
+        _name, offset = _read_dns_name(packet, offset)
+        if offset + 10 > len(packet):
+            break
+        rtype, _rclass, _ttl, length = struct.unpack(">HHIH", packet[offset:offset + 10])
+        offset += 10
+        if offset + length > len(packet):
+            break
+        if rtype == 12:
+            ptr, _ignored = _read_dns_name(packet, offset)
+            cleaned = clean_announced(ptr)
+            if cleaned:
+                found.append(cleaned)
+        offset += length
+    for name in found:
+        if name.lower().endswith(".local"):
+            return name
+    return found[0] if found else ""
+
+
+def announced_name(address, source=None, timeout=0.7):
+    """Nome que o aparelho anuncia por mDNS. Não prova identidade."""
+    try:
+        ip = ipaddress.ip_address(str(address))
+    except ValueError:
+        return ""
+    if ip.version != 4 or not ip.is_private:
+        return ""
+    octets = str(ip).split(".")
+    query_name = ".".join(reversed(octets)) + ".in-addr.arpa"
+    encoded = _encode_dns_name(query_name)
+    if not encoded:
+        return ""
+    query_id = int.from_bytes(os.urandom(2), "big")
+    packet = struct.pack(">HHHHHH", query_id, 0, 1, 0, 0, 0)
+    packet += encoded + struct.pack(">HH", 12, 0x8001)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("", 0))
+        sock.settimeout(timeout)
+        try:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+            membership = socket.inet_aton("224.0.0.251") + socket.inet_aton("0.0.0.0")
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, membership)
+            if source:
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(str(source)))
+        except OSError:
+            pass
+        sock.sendto(packet, ("224.0.0.251", 5353))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            sock.settimeout(max(0.05, deadline - time.monotonic()))
+            try:
+                data, _peer = sock.recvfrom(4096)
+            except socket.timeout:
+                break
+            name = _ptr_from_mdns(data, query_id)
+            if name:
+                return name
+    except OSError:
+        return ""
+    finally:
+        sock.close()
+    return ""
 
 
 def mac_table():
@@ -754,21 +1120,42 @@ def discover_hosts(progress=None):
         futures = {pool.submit(ping_once, host): host for host in hosts}
         for future in as_completed(futures):
             try:
-                up = future.result()
+                answered, delay = future.result()
             except Exception:
-                up = False
-            if up:
-                alive.append(futures[future])
+                answered, delay = False, None
+            if answered:
+                alive.append((futures[future], seen_now(), delay))
             done += 1
             if progress is not None:
                 progress(done, total, "busca")
     macs = mac_table()
+    ordered = sorted(alive, key=lambda item: ipaddress.ip_address(item[0]))
+
+    def host_names(host):
+        return lookup_name(host), announced_name(host, source=_me)
+
+    found = {}
+    if ordered:
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            futures = {
+                pool.submit(host_names, host): (host, seen, delay)
+                for host, seen, delay in ordered
+            }
+            done = 0
+            for future in as_completed(futures):
+                host, seen, delay = futures[future]
+                try:
+                    name, announced = future.result()
+                except Exception:
+                    name, announced = "", ""
+                found[host] = (name, announced, seen, delay)
+                done += 1
+                if progress is not None:
+                    progress(done, len(ordered), "nomes")
     rows = []
-    ordered = sorted(alive, key=ipaddress.ip_address)
-    for index, host in enumerate(ordered, start=1):
-        if progress is not None:
-            progress(index, len(ordered), "nomes")
-        rows.append((host, lookup_name(host), macs.get(host, "")))
+    for host, seen, delay in ordered:
+        name, announced, seen, delay = found.get(host, ("", "", seen, delay))
+        rows.append((host, name, announced, macs.get(host, ""), seen, delay))
     return rows
 
 
@@ -783,18 +1170,22 @@ def port_open(address, port):
         sock.close()
 
 
-def scan_ports(address):
-    findings = []
+def probe_ports(address, ports):
+    found = {}
     with ThreadPoolExecutor(max_workers=24) as pool:
-        futures = {pool.submit(port_open, address, port): item for item in PORTS if (port := item[0])}
+        futures = {pool.submit(port_open, address, port): port for port in ports}
         for future in as_completed(futures):
-            port = futures[future][0]
+            port = futures[future]
             try:
-                open_ = future.result()
+                found[port] = bool(future.result())
             except Exception:
-                open_ = False
-            if open_:
-                findings.append(port_row(address, port, True))
+                found[port] = False
+    return found
+
+
+def scan_ports(address):
+    found = probe_ports(address, [item[0] for item in PORTS])
+    findings = [port_row(address, port, True) for port, open_ in found.items() if open_]
     findings.sort(key=lambda row: int(row[1]))
     return findings
 
@@ -829,6 +1220,119 @@ def port_row(address, port, open_):
 
 def scan_one_port(address, port):
     return port_row(address, port, port_open(address, port))
+
+
+def port_history_path():
+    return Path.home() / ".config" / "madutils" / "portas.json"
+
+
+def load_port_history(path=None):
+    path = port_history_path() if path is None else Path(path)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    hosts = {}
+    for key, value in raw.items():
+        try:
+            address = str(ipaddress.ip_address(str(key).strip()))
+        except ValueError:
+            continue
+        if not isinstance(value, dict):
+            continue
+        ports = {}
+        for port_key, open_ in value.items():
+            port = parse_port(str(port_key).strip())
+            if port is None or not isinstance(open_, bool):
+                continue
+            ports[port] = open_
+        if ports:
+            hosts[address] = ports
+    return hosts
+
+
+def save_port_history(history, path=None):
+    path = port_history_path() if path is None else Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    ordered = {}
+    for host in sorted(history, key=ipaddress.ip_address):
+        ordered[host] = {
+            str(port): bool(history[host][port])
+            for port in sorted(history[host])
+        }
+    path.write_text(json.dumps(ordered, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def merge_port_history(previous, observations):
+    merged = {host: dict(ports) for host, ports in previous.items()}
+    for host, ports in observations.items():
+        address = str(ipaddress.ip_address(str(host).strip()))
+        slot = merged.setdefault(address, {})
+        for port, open_ in ports.items():
+            slot[int(port)] = bool(open_)
+    return merged
+
+
+def classify_ports(observations, previous, show_closed):
+    rows = []
+    for host in sorted(observations, key=ipaddress.ip_address):
+        prior = previous.get(host, {})
+        for port in sorted(observations[host]):
+            open_ = bool(observations[host][port])
+            was = prior.get(int(port))
+            if was is None:
+                change = "—"
+            elif was and not open_:
+                change = "Fechou"
+            elif open_ and not was:
+                change = "Abriu"
+            else:
+                change = "—"
+            if not (open_ or show_closed or change == "Fechou"):
+                continue
+            address, number, state, service, risk, note = port_row(host, port, open_)
+            rows.append((address, number, state, change, service, risk, note))
+    return rows
+
+
+def port_phrase(address, port, nicknames):
+    alias = nicknames.get(address, "")
+    who = f"{alias} ({address})" if alias else address
+    return f"{who} porta {port}"
+
+
+def _port_change_names(rows, nicknames):
+    opened = []
+    closed = []
+    for address, port, _state, change, *_rest in rows:
+        phrase = port_phrase(address, port, nicknames)
+        if change == "Abriu":
+            opened.append(phrase)
+        elif change == "Fechou":
+            closed.append(phrase)
+    return opened, closed
+
+
+def port_change_notice(rows, nicknames):
+    opened, closed = _port_change_names(rows, nicknames)
+    parts = []
+    if opened:
+        parts.append(f"Abriu: {_name_list(opened)}.")
+    if closed:
+        parts.append(f"Fechou: {_name_list(closed)}.")
+    return " ".join(parts)
+
+
+def port_change_notice_markup(rows, nicknames):
+    opened, closed = _port_change_names(rows, nicknames)
+    parts = []
+    if opened:
+        parts.append(situation_markup(f"Abriu: {_name_list(opened)}.", "#1B7F4E"))
+    if closed:
+        parts.append(situation_markup(f"Fechou: {_name_list(closed)}.", "#C0392B"))
+    return " ".join(parts)
 
 
 _PING_STATS = re.compile(
@@ -939,8 +1443,13 @@ def paint_port_state(_column, cell, model, iterator, _data):
     cell.set_property("markup", situation_markup(label, PORT_STATE_COLOR.get(label, "#8b97a6")))
 
 
+def paint_port_change(_column, cell, model, iterator, _data):
+    label = model.get_value(iterator, 3)
+    cell.set_property("markup", situation_markup(label, PORT_CHANGE_COLOR.get(label, "#8b97a6")))
+
+
 def paint_exposure(_column, cell, model, iterator, _data):
-    label = model.get_value(iterator, 4)
+    label = model.get_value(iterator, 5)
     cell.set_property("markup", situation_markup(label, EXPOSURE_COLOR.get(label, "#8b97a6")))
 
 
@@ -1132,7 +1641,7 @@ class MadUtils(Gtk.Window):
         self.set_name("madutils")
         mark(self, "madutils")
         self.set_icon_name("network-wired")
-        self.set_default_size(1040, 700)
+        self.set_default_size(1420, 700)
         self.set_border_width(20)
         self.busy = False
         self.assets_ready = False
@@ -1179,9 +1688,10 @@ class MadUtils(Gtk.Window):
             self.header.pack_start(error, False, False, 0)
         self.refresh_header_tip()
 
-        notebook = Gtk.Notebook()
-        notebook.set_show_border(False)
-        root.pack_start(notebook, True, True, 0)
+        self.notebook = Gtk.Notebook()
+        self.notebook.set_show_border(False)
+        root.pack_start(self.notebook, True, True, 0)
+        notebook = self.notebook
         notebook.append_page(self.build_assets(), Gtk.Label(label="Ativos"))
         notebook.append_page(self.build_ports(), Gtk.Label(label="Portas"))
         notebook.append_page(self.build_ping(), Gtk.Label(label="Ping"))
@@ -1268,6 +1778,12 @@ class MadUtils(Gtk.Window):
         self.asset_status.set_text("Varre a rede e compara com a leitura anterior.")
         mark(self.asset_status, "reading")
         box.pack_start(self.asset_status, False, False, 0)
+        self.asset_notice = Gtk.Label(xalign=0)
+        self.asset_notice.set_line_wrap(True)
+        self.asset_notice.set_no_show_all(True)
+        self.asset_notice_text = ""
+        mark(self.asset_notice, "notice")
+        box.pack_start(self.asset_notice, False, False, 0)
         actions = Gtk.Box(spacing=8)
         self.asset_button = Gtk.Button(label="Varrer a rede")
         mark(self.asset_button, "action")
@@ -1276,6 +1792,17 @@ class MadUtils(Gtk.Window):
         self.asset_copy = Gtk.Button(label="Copiar leitura")
         self.asset_copy.connect("clicked", self.on_copy_assets)
         actions.pack_start(self.asset_copy, False, False, 0)
+        self.asset_save = Gtk.Button(label="Gravar leitura")
+        self.asset_save.connect("clicked", self.on_save_assets)
+        actions.pack_start(self.asset_save, False, False, 0)
+        actions.pack_start(mark(Gtk.Label(label="Mostrar"), "field-label"), False, False, 0)
+        self.asset_show = Gtk.ComboBoxText()
+        for mode, label in ASSET_FILTERS:
+            self.asset_show.append(mode, label)
+        self.asset_filter_mode = "todos"
+        self.asset_show.set_active_id("todos")
+        self.asset_show.connect("changed", self.on_asset_filter)
+        actions.pack_start(self.asset_show, False, False, 0)
         box.pack_start(actions, False, False, 0)
         nick_row = Gtk.Box(spacing=8)
         nick_row.pack_start(mark(Gtk.Label(label="Rótulo"), "field-label"), False, False, 0)
@@ -1286,15 +1813,26 @@ class MadUtils(Gtk.Window):
         self.nickname_button = Gtk.Button(label="Gravar rótulo")
         self.nickname_button.connect("clicked", self.on_save_nickname)
         nick_row.pack_start(self.nickname_button, False, False, 0)
+        self.nickname_export = Gtk.Button(label="Exportar rótulos")
+        self.nickname_export.connect("clicked", self.on_export_nicknames)
+        nick_row.pack_start(self.nickname_export, False, False, 0)
+        self.nickname_import = Gtk.Button(label="Importar rótulos")
+        self.nickname_import.connect("clicked", self.on_import_nicknames)
+        nick_row.pack_start(self.nickname_import, False, False, 0)
         box.pack_start(nick_row, False, False, 0)
-        self.assets = Gtk.ListStore(str, str, str, str, str, str)
-        view = Gtk.TreeView(model=self.assets)
+        self.assets = Gtk.ListStore(str, str, str, str, str, str, str, str, str)
+        self.asset_filter = self.assets.filter_new()
+        self.asset_filter.set_visible_func(self.asset_visible_row)
+        view = Gtk.TreeView(model=self.asset_filter)
         self.asset_view = view
         view.set_enable_search(False)
         for index, heading in enumerate(ASSET_COLUMNS):
             renderer = Gtk.CellRendererText()
             renderer.set_padding(10, 8)
-            if index == 1:
+            if index == 0:
+                column = Gtk.TreeViewColumn(heading, renderer)
+                column.set_cell_data_func(renderer, paint_address, self)
+            elif index == 1:
                 column = Gtk.TreeViewColumn(heading, renderer)
                 column.set_cell_data_func(renderer, paint_situation)
             else:
@@ -1313,6 +1851,12 @@ class MadUtils(Gtk.Window):
         self.port_status.set_text("A lista comum permanece. O campo Porta examina um número só. O serviço não é acessado.")
         mark(self.port_status, "reading")
         box.pack_start(self.port_status, False, False, 0)
+        self.port_notice = Gtk.Label(xalign=0)
+        self.port_notice.set_line_wrap(True)
+        self.port_notice.set_no_show_all(True)
+        self.port_notice_text = ""
+        mark(self.port_notice, "notice")
+        box.pack_start(self.port_notice, False, False, 0)
         row = Gtk.Box(spacing=8)
         row.pack_start(mark(Gtk.Label(label="Endereço"), "field-label"), False, False, 0)
         self.port_ip = Gtk.Entry()
@@ -1337,13 +1881,16 @@ class MadUtils(Gtk.Window):
         self.port_copy = Gtk.Button(label="Copiar leitura")
         self.port_copy.connect("clicked", self.on_copy_ports)
         extra.pack_start(self.port_copy, False, False, 0)
+        self.port_save = Gtk.Button(label="Gravar leitura")
+        self.port_save.connect("clicked", self.on_save_ports)
+        extra.pack_start(self.port_save, False, False, 0)
         box.pack_start(extra, False, False, 0)
         self.port_alias = Gtk.Label(xalign=0)
         self.port_alias.set_no_show_all(True)
         mark(self.port_alias, "reading")
         self.port_ip.connect("changed", self.on_port_address_changed)
         box.pack_start(self.port_alias, False, False, 0)
-        self.findings = Gtk.ListStore(str, str, str, str, str, str)
+        self.findings = Gtk.ListStore(str, str, str, str, str, str, str)
         view = Gtk.TreeView(model=self.findings)
         view.set_enable_search(False)
         for index, heading in enumerate(PORT_COLUMNS):
@@ -1352,12 +1899,15 @@ class MadUtils(Gtk.Window):
             if index == 2:
                 column = Gtk.TreeViewColumn(heading, renderer)
                 column.set_cell_data_func(renderer, paint_port_state)
-            elif index == 4:
+            elif index == 3:
+                column = Gtk.TreeViewColumn(heading, renderer)
+                column.set_cell_data_func(renderer, paint_port_change)
+            elif index == 5:
                 column = Gtk.TreeViewColumn(heading, renderer)
                 column.set_cell_data_func(renderer, paint_exposure)
             else:
                 column = Gtk.TreeViewColumn(heading, renderer, text=index)
-            column.set_expand(index == 5)
+            column.set_expand(index == 6)
             view.append_column(column)
         box.pack_start(self.sheet(view), True, True, 0)
         return box
@@ -1425,6 +1975,7 @@ class MadUtils(Gtk.Window):
             )
             return
         self.set_busy(True)
+        self.show_change_notice([])
         self.asset_status.set_text(f"Varrendo {self.network}…")
 
         def progress(done, total, phase):
@@ -1442,7 +1993,7 @@ class MadUtils(Gtk.Window):
 
     def show_progress(self, done, total, phase):
         if phase == "nomes":
-            self.asset_status.set_text(f"Resolvendo nomes DNS… {done} de {total}.")
+            self.asset_status.set_text(f"Resolvendo nomes… {done} de {total}.")
         else:
             self.asset_status.set_text(f"Varrendo {self.network}… {done} de {total}.")
         return False
@@ -1452,26 +2003,61 @@ class MadUtils(Gtk.Window):
         self.assets.clear()
         if error:
             self.assets_ready = False
+            self.show_change_notice([])
             self.asset_status.set_text(error)
             return False
         previous = load_previous_scan()
         compared = compare_scans(rows, previous)
-        for host, situation, name, mac, color in compared:
-            self.assets.append((host, situation, self.nicknames.get(host, ""), name, mac, color))
+        for host, situation, name, announced, mac, seen, delay, color in compared:
+            self.assets.append(
+                (
+                    host,
+                    situation,
+                    seen,
+                    delay,
+                    self.nicknames.get(host, ""),
+                    name,
+                    announced,
+                    mac,
+                    color,
+                )
+            )
         self.assets_ready = True
+        self.asset_status.set_markup(scan_summary_markup(compared, previous is None))
+        self.show_change_notice(compared, previous)
         try:
             save_previous_scan(rows)
         except OSError as error:
             self.asset_status.set_text(str(error))
             return False
-        self.asset_status.set_markup(scan_summary_markup(compared, previous is None))
         return False
 
+    def show_change_notice(self, compared, previous=None):
+        notice = change_notice(compared, self.nicknames, previous)
+        self.asset_notice_text = notice
+        if not notice:
+            self.asset_notice.set_text("")
+            self.asset_notice.set_visible(False)
+            return
+        self.asset_notice.set_markup(change_notice_markup(compared, self.nicknames, previous))
+        self.asset_notice.set_visible(True)
+
+    def asset_visible_row(self, model, iterator, _data):
+        return asset_visible(
+            model.get_value(iterator, 1),
+            model.get_value(iterator, 4),
+            self.asset_filter_mode,
+        )
+
+    def on_asset_filter(self, combo):
+        self.asset_filter_mode = combo.get_active_id() or "todos"
+        self.asset_filter.refilter()
+
     def selected_asset_ip(self):
-        _model, iterator = self.asset_view.get_selection().get_selected()
+        model, iterator = self.asset_view.get_selection().get_selected()
         if iterator is None:
             return None
-        return self.assets[iterator][0]
+        return model[iterator][0]
 
     def on_asset_selected(self, _selection):
         ip = self.selected_asset_ip()
@@ -1525,7 +2111,8 @@ class MadUtils(Gtk.Window):
         self.nickname_entry.set_text(name)
         for row in self.assets:
             if row[0] == ip:
-                row[2] = name
+                row[4] = name
+        self.asset_filter.refilter()
         self.on_port_address_changed(self.port_ip)
         self.on_ping_address_changed(self.ping_ip)
         if name:
@@ -1533,8 +2120,65 @@ class MadUtils(Gtk.Window):
         else:
             self.asset_status.set_text(f"Rótulo retirado de {ip}.")
 
+    def refresh_nickname_views(self):
+        for row in self.assets:
+            row[4] = self.nicknames.get(row[0], "")
+        self.asset_filter.refilter()
+        selected = self.selected_asset_ip()
+        if selected:
+            self.nickname_entry.set_text(self.nicknames.get(selected, ""))
+        self.on_port_address_changed(self.port_ip)
+        self.on_ping_address_changed(self.ping_ip)
+
+    def export_nicknames_file(self, path):
+        save_nicknames(self.nicknames, path)
+
+    def import_nicknames_file(self, path):
+        loaded = load_nicknames(path)
+        if not loaded:
+            self.asset_status.set_text("Esse arquivo não tem rótulos.")
+            return 0
+        merged = merge_nicknames(self.nicknames, loaded)
+        save_nicknames(merged)
+        self.nicknames = merged
+        self.refresh_nickname_views()
+        self.asset_status.set_text(nickname_import_message(len(loaded)))
+        return len(loaded)
+
+    def on_export_nicknames(self, _button):
+        if not self.nicknames:
+            self.asset_status.set_text("Não há rótulos para exportar.")
+            return
+        filename = self.choose_file(
+            "Exportar rótulos",
+            nicknames_filename(),
+            True,
+            "*.json",
+            "JSON",
+        )
+        if not filename:
+            return
+        try:
+            self.export_nicknames_file(filename)
+        except OSError as error:
+            self.asset_status.set_text(str(error))
+            return
+        self.flash_label(self.nickname_export, "Exportados", "Exportar rótulos")
+
+    def on_import_nicknames(self, _button):
+        filename = self.choose_file("Importar rótulos", "", False, "*.json", "JSON")
+        if not filename:
+            return
+        try:
+            count = self.import_nicknames_file(filename)
+        except OSError as error:
+            self.asset_status.set_text(str(error))
+            return
+        if count:
+            self.flash_label(self.nickname_import, "Importados", "Importar rótulos")
+
     def on_asset_activated(self, _view, path, _column):
-        ip = self.assets[path][0]
+        ip = self.asset_view.get_model()[path][0]
         self.port_ip.set_text(ip)
         self.ping_ip.set_text(ip)
         self.nickname_entry.set_text(self.nicknames.get(ip, ""))
@@ -1563,17 +2207,19 @@ class MadUtils(Gtk.Window):
             self.port_status.set_text(str(error))
             return
         self.set_busy(True)
+        self.show_port_notice([])
         self.port_status.set_text(f"Examinando portas em {self.where_phrase(targets)}…")
+        catalog = [item[0] for item in PORTS]
 
         def work():
-            rows = []
+            observations = {}
             try:
                 for target in targets:
-                    rows.extend(scan_ports(target))
+                    observations[target] = probe_ports(target, catalog)
                 error = ""
             except Exception as exc:
-                error = str(exc)
-            GLib.idle_add(self.show_ports, rows, error, None)
+                observations, error = {}, str(exc)
+            GLib.idle_add(self.show_ports, observations, error, False)
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -1590,32 +2236,52 @@ class MadUtils(Gtk.Window):
             self.port_status.set_text(str(error))
             return
         self.set_busy(True)
+        self.show_port_notice([])
         self.port_status.set_text(f"Examinando a porta {port} em {self.where_phrase(targets)}…")
 
         def work():
-            rows = []
+            observations = {}
             try:
                 for target in targets:
-                    rows.append(scan_one_port(target, port))
+                    observations[target] = probe_ports(target, [port])
                 error = ""
             except Exception as exc:
-                error = str(exc)
-            GLib.idle_add(self.show_ports, rows, error, port)
+                observations, error = {}, str(exc)
+            GLib.idle_add(self.show_ports, observations, error, True)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def show_ports(self, rows, error, focus=None):
+    def show_ports(self, observations, error, show_closed=False):
         self.set_busy(False)
         self.findings.clear()
         if error:
             self.ports_ready = False
+            self.show_port_notice([])
             self.port_status.set_text(error)
             return False
+        previous = load_port_history()
+        rows = classify_ports(observations, previous, show_closed)
         for row in rows:
             self.findings.append(row)
         self.ports_ready = True
         self.port_status.set_text("")
+        self.show_port_notice(rows)
+        try:
+            save_port_history(merge_port_history(previous, observations))
+        except OSError as error:
+            self.port_status.set_text(str(error))
+            return False
         return False
+
+    def show_port_notice(self, rows):
+        notice = port_change_notice(rows, self.nicknames)
+        self.port_notice_text = notice
+        if not notice:
+            self.port_notice.set_text("")
+            self.port_notice.set_visible(False)
+            return
+        self.port_notice.set_markup(port_change_notice_markup(rows, self.nicknames))
+        self.port_notice.set_visible(True)
 
     def copy_result(self, button, status, text):
         if not text:
@@ -1630,36 +2296,106 @@ class MadUtils(Gtk.Window):
             return
         self.flash_copied(button)
 
-    def flash_copied(self, button):
-        button.set_label("Copiada")
+    def flash_label(self, button, temporary, restore):
+        previous = getattr(button, "_flash_id", None)
+        if previous:
+            GLib.source_remove(previous)
+        button.set_label(temporary)
 
-        def restore():
-            button.set_label("Copiar leitura")
+        def back():
+            button.set_label(restore)
+            button._flash_id = None
             return False
 
-        GLib.timeout_add(1500, restore)
+        button._flash_id = GLib.timeout_add(1500, back)
+
+    def flash_copied(self, button):
+        self.flash_label(button, "Copiada", "Copiar leitura")
+
+    def asset_reading(self):
+        if not self.assets_ready:
+            return ""
+        rows = [tuple(self.assets[index][:8]) for index in range(len(self.assets))]
+        summary = self.asset_status.get_text()
+        if self.asset_notice_text:
+            summary = f"{summary}\n{self.asset_notice_text}"
+        return result_text(summary, ASSET_COLUMNS, rows)
+
+    def port_reading(self):
+        if not self.ports_ready:
+            return ""
+        rows = [tuple(self.findings[index]) for index in range(len(self.findings))]
+        summary = self.port_status.get_text()
+        if self.port_notice_text:
+            summary = f"{summary}\n{self.port_notice_text}" if summary else self.port_notice_text
+        return result_text(summary, PORT_COLUMNS, rows)
 
     def on_copy_assets(self, _button):
-        if not self.assets_ready:
+        text = self.asset_reading()
+        if not text:
             self.asset_status.set_text("Não há leitura para copiar.")
             return
-        rows = [tuple(self.assets[index][:5]) for index in range(len(self.assets))]
-        self.copy_result(
-            self.asset_copy,
-            self.asset_status,
-            result_text(self.asset_status.get_text(), ASSET_COLUMNS, rows),
-        )
+        self.copy_result(self.asset_copy, self.asset_status, text)
 
     def on_copy_ports(self, _button):
-        if not self.ports_ready:
+        text = self.port_reading()
+        if not text:
             self.port_status.set_text("Não há leitura para copiar.")
             return
-        rows = [tuple(self.findings[index]) for index in range(len(self.findings))]
-        self.copy_result(
-            self.port_copy,
-            self.port_status,
-            result_text(self.port_status.get_text(), PORT_COLUMNS, rows),
+        self.copy_result(self.port_copy, self.port_status, text)
+
+    def choose_file(self, title, suggested, save, pattern, pattern_name):
+        dialog = Gtk.FileChooserDialog(
+            title=title,
+            parent=self,
+            action=Gtk.FileChooserAction.SAVE if save else Gtk.FileChooserAction.OPEN,
         )
+        dialog.add_button("Cancelar", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Gravar" if save else "Abrir", Gtk.ResponseType.ACCEPT)
+        dialog.set_default_response(Gtk.ResponseType.ACCEPT)
+        if save:
+            dialog.set_do_overwrite_confirmation(True)
+            dialog.set_current_name(suggested)
+        named = Gtk.FileFilter()
+        named.set_name(pattern_name)
+        named.add_pattern(pattern)
+        dialog.add_filter(named)
+        any_filter = Gtk.FileFilter()
+        any_filter.set_name("Todos os arquivos")
+        any_filter.add_pattern("*")
+        dialog.add_filter(any_filter)
+        response = dialog.run()
+        filename = dialog.get_filename() if response == Gtk.ResponseType.ACCEPT else ""
+        dialog.destroy()
+        return filename
+
+    def choose_reading_path(self, suggested):
+        return self.choose_file("Gravar leitura", suggested, True, "*.txt", "Texto")
+
+    def save_reading(self, button, status, text, suggested):
+        filename = self.choose_reading_path(suggested)
+        if not filename:
+            return
+        try:
+            write_reading(filename, text)
+        except OSError as error:
+            status.set_text(str(error))
+            return
+        self.flash_label(button, "Gravada", "Gravar leitura")
+
+    def on_save_assets(self, _button):
+        text = self.asset_reading()
+        if not text:
+            self.asset_status.set_text("Não há leitura para gravar.")
+            return
+        self.save_reading(self.asset_save, self.asset_status, text, reading_filename("ativos"))
+
+    def on_save_ports(self, _button):
+        text = self.port_reading()
+        if not text:
+            self.port_status.set_text("Não há leitura para gravar.")
+            return
+        self.save_reading(self.port_save, self.port_status, text, reading_filename("portas"))
 
     def on_ping(self, _button):
         if self.busy:

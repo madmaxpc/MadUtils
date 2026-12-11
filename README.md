@@ -23,11 +23,19 @@ O texto completo dessas fichas também fica na dica do cabeçalho.
 
 ## Ativos
 
-O botão **Varrer a rede** percorre a sub-rede e mostra o andamento, como "42 de 254". Em seguida resolve os nomes DNS de quem respondeu. O nome DNS é uma consulta reversa e não prova a identidade do aparelho.
+O botão **Varrer a rede** percorre a sub-rede e mostra o andamento, como "42 de 254". Em seguida resolve os nomes de quem respondeu. O nome DNS é uma consulta reversa. O nome anunciado é o que o aparelho responde por mDNS. Nenhum dos dois prova a identidade do aparelho, e nenhum dos dois é enviado a um comando.
 
 A varredura aceita no máximo 1024 endereços. Uma rede maior é recusada antes de qualquer ping. O endereço de rede e o de broadcast não entram na lista.
 
-A tabela tem as colunas Endereço IP, Estado, Rótulo, Nome DNS e MAC.
+A tabela tem as colunas Endereço IP, Estado, Visto em, Tempo, Rótulo, Nome DNS, Nome anunciado e MAC.
+
+O endereço deste computador leva a marca "esta máquina". O estado continua o da varredura, então na primeira leitura ele pode aparecer como novo. A marca não entra no rótulo. **Copiar leitura** e **Gravar leitura** guardam o endereço só com o IP.
+
+Tempo é a resposta deste único ping da varredura. Quem não respondeu agora mostra "—". A aba Ping continua medindo um endereço com quatro pacotes.
+
+Nome anunciado fica vazio quando o aparelho não responde ao anúncio. Quem ficou ausente conserva o último nome anunciado, como conserva o nome DNS e o MAC.
+
+Visto em é o horário da última resposta daquele endereço. Quem ficou ausente conserva o horário da leitura em que ainda respondia. Uma leitura gravada antes desta coluna mostra "—" até o endereço responder de novo.
 
 O estado compara com a leitura anterior, gravada neste usuário:
 
@@ -37,22 +45,37 @@ O estado compara com a leitura anterior, gravada neste usuário:
 | Novo | Respondeu agora e não estava na leitura anterior |
 | Presente | Já estava na leitura anterior e respondeu de novo |
 | Ausente | Estava na leitura anterior e não respondeu agora |
+| MAC trocado | Respondeu de novo, e o MAC lido agora é outro |
 
-Quem ficou ausente continua na lista, com o nome e o MAC lembrados. A primeira varredura bem-sucedida registra a leitura. As seguintes dizem quantos endereços responderam e quantos estão novos, presentes ou ausentes.
+Quem ficou ausente continua na lista, com o nome e o MAC lembrados. A primeira varredura bem-sucedida registra a leitura. As seguintes dizem quantos endereços responderam e quantos estão novos, presentes ou ausentes. O resumo só cita MAC trocado quando isso acontece.
+
+O MAC trocado aparece quando os dois valores foram lidos e diferem. Um MAC que ainda não tinha sido visto, ou que desta vez não veio, continua como Presente.
+
+Se nessa leitura alguém é novo, ficou ausente ou trocou de MAC, a janela avisa o nome de cada um. O aviso usa o rótulo, quando existe, e o endereço. No MAC trocado, ele também mostra o valor anterior e o atual. Se a lista passa de oito, o resto entra como "e mais". Sem mudança, o aviso não aparece. A primeira leitura também não avisa. **Copiar leitura** inclui esse aviso.
+
+**Mostrar** escolhe o que fica na tabela: Todos, Novos, Ausentes ou Com rótulo. Presentes e quem trocou de MAC aparecem em Todos. O resumo, o aviso, **Copiar leitura** e **Gravar leitura** continuam com a lista inteira. A varredura seguinte também compara a lista inteira. Com o endereço de Portas em branco, o exame segue usando quem respondeu, mesmo com a tabela em Ausentes.
 
 O rótulo é um nome dado por quem usa o programa. Tem até 40 letras, números, espaços ou hífens. **Gravar rótulo** com o campo vazio retira o rótulo. Ele não é um nome DNS e não é enviado a nenhum comando.
 
+**Exportar rótulos** grava esses nomes num arquivo JSON. O nome sugerido traz a data e a hora. Sem rótulos, o botão avisa e não cria arquivo. Cancelar a janela encerra sem gravar.
+
+**Importar rótulos** lê um arquivo desses. No mesmo endereço, vale o rótulo do arquivo. Rótulos locais de outros endereços continuam. Um arquivo vazio ou inválido deixa os rótulos atuais como estão. A tabela passa a mostrar os nomes importados, e o mesmo vale ao lado dos campos de Portas e de Ping.
+
 Um duplo clique copia o endereço para Portas e para Ping. Se houver rótulo, ele aparece ao lado desses campos.
 
-**Copiar leitura** leva para a área de transferência a frase de resumo e a tabela, separada por tabulações. Antes de uma varredura concluída, o botão avisa que não há leitura e não altera a área de transferência. Durante a cópia o botão mostra "Copiada" por um instante. Em Portas o botão faz o mesmo e inclui a linha de uma porta fechada examinada sozinha.
+**Copiar leitura** leva para a área de transferência a frase de resumo e a tabela, separada por tabulações. Antes de uma varredura concluída, o botão avisa que não há leitura e não altera a área de transferência. Durante a cópia o botão mostra "Copiada" por um instante. Em Portas o botão faz o mesmo, inclui a linha de uma porta fechada examinada sozinha e, quando houver, o aviso do que abriu ou fechou.
+
+**Gravar leitura**, nas abas Ativos e Portas, grava esse mesmo texto num arquivo. O nome sugerido traz a data e a hora, para a observação poder ser guardada e aberta depois. Sem leitura concluída, o botão avisa e não cria arquivo. Cancelar a janela encerra sem gravar. O botão mostra "Gravada" por um instante.
 
 ## Portas
 
-**Examinar portas** testa a lista fixa abaixo, por conexão TCP, e ignora o campo Porta. Com o endereço em branco, o teste usa os endereços da última varredura que não estão ausentes. Com um endereço escrito, testa só esse endereço, desde que ele esteja na sub-rede atual. A lista só mostra portas que responderam.
+**Examinar portas** testa a lista fixa abaixo, por conexão TCP, e ignora o campo Porta. Com o endereço em branco, o teste usa os endereços da última varredura que não estão ausentes. Com um endereço escrito, testa só esse endereço, desde que ele esteja na sub-rede atual. A lista mostra as portas que responderam e as que fecharam desde a leitura anterior.
 
 **Examinar porta** testa só o número escrito, de 1 a 65535, nos mesmos endereços. A linha entra na tabela mesmo quando a porta está fechada: a exposição fica "—" e a nota diz "Sem resposta."
 
-Cada linha traz Endereço, Porta, Estado, Serviço, Exposição e Nota. Aberta aparece em verde e Fechada em vermelho. A exposição é Alta, Média ou Baixa. Uma porta aberta fora do catálogo entra como "Não identificado", exposição Média. A nota descreve a exposição. O programa não envia comando ao serviço.
+Cada linha traz Endereço, Porta, Estado, Mudança, Serviço, Exposição e Nota. Aberta aparece em verde e Fechada em vermelho. Mudança compara esta leitura com a anterior, gravada neste usuário. Abriu e Fechou marcam a diferença. A primeira vez que aquela porta é examinada naquele endereço fica "—", e o mesmo vale quando o estado não mudou. O exame grava também as portas fechadas que testou, mesmo as que não entram na lista, para a próxima leitura poder dizer Abriu. Endereços e portas que este exame não testou continuam como estavam. Se algo abriu ou fechou, a janela avisa, com o rótulo quando existe. Se a lista passa de oito, o resto entra como "e mais". **Copiar leitura** inclui esse aviso.
+
+A exposição é Alta, Média ou Baixa. Uma porta aberta fora do catálogo entra como "Não identificado", exposição Média. A nota descreve a exposição. O programa não envia comando ao serviço.
 
 | Porta | Serviço | Exposição |
 | --- | --- | --- |
@@ -86,14 +109,15 @@ Cada linha traz Endereço, Porta, Estado, Serviço, Exposição e Nota. Aberta a
 
 ## O que fica neste computador
 
-Dois arquivos, na pasta de configuração do usuário que abriu o programa:
+Três arquivos, na pasta de configuração do usuário que abriu o programa:
 
 | Arquivo | Conteúdo |
 | --- | --- |
 | `~/.config/madutils/apelidos.json` | Rótulos, um por endereço |
 | `~/.config/madutils/varredura.json` | A última varredura que teve resposta |
+| `~/.config/madutils/portas.json` | A última leitura de cada porta examinada |
 
-Eles não entram neste repositório. Outro usuário, com a própria cópia do programa, grava os arquivos na própria pasta e não vê os desta conta.
+Eles não entram neste repositório. Outro usuário, com a própria cópia do programa, grava os arquivos na própria pasta e não vê os desta conta. **Exportar rótulos** grava uma cópia à parte, no lugar escolhido. **Importar rótulos** atualiza os rótulos desta conta.
 
 ## Instalação
 
