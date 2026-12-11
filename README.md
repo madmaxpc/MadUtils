@@ -103,7 +103,7 @@ Os aplicativos prontos ficam em `dist/` e o cache da montagem em `.pack-cache/`.
 python3 empacotar.py
 ```
 
-A montagem baixa o ambiente do Windows e pode levar alguns minutos. Ela produz `dist/MadUtils-2.0-archlinux-x64.tar.gz` e `dist/MadUtils-2.0-windows-x64.zip`.
+A montagem baixa o ambiente do Windows, instala o PyInstaller do Arch na primeira vez e pode levar alguns minutos. Ela produz `dist/MadUtils-2.0-archlinux-x64.tar.gz` e `dist/MadUtils-2.0-windows-x64.zip`.
 
 ### Linux, a partir do código
 

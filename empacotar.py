@@ -319,14 +319,39 @@ def write_desktop(folder, executable):
     )
 
 
+def ensure_pyinstaller():
+    """Instala o PyInstaller no cache quando um clone novo ainda não o tem."""
+    binary = CACHE / "venv" / "bin" / "pyinstaller"
+    if binary.exists():
+        return binary
+    venv = CACHE / "venv"
+    log("preparando o PyInstaller do aplicativo Arch")
+    if not venv.exists():
+        created = subprocess.run(
+            [sys.executable, "-m", "venv", "--system-site-packages", str(venv)]
+        )
+        if created.returncode != 0:
+            log("não foi possível criar o ambiente do PyInstaller")
+            return None
+    pip = venv / "bin" / "pip"
+    if not pip.exists():
+        log("o ambiente do PyInstaller não tem pip")
+        return None
+    installed = subprocess.run([str(pip), "install", "pyinstaller==6.22.3"])
+    if installed.returncode != 0 or not binary.exists():
+        log("não foi possível instalar o PyInstaller")
+        return None
+    return binary
+
+
 def build_arch():
     folder = DIST / "MadUtils-2.0-archlinux-x64"
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
-    pyinstaller = CACHE / "venv" / "bin" / "pyinstaller"
+    pyinstaller = ensure_pyinstaller()
     frozen = None
-    if pyinstaller.exists():
+    if pyinstaller is not None:
         work = CACHE / "pyinstaller"
         if work.exists():
             shutil.rmtree(work)
